@@ -58,8 +58,18 @@ computer, mounting downloads the newest image. Last person to unmount wins.
 
 Requires **Node.js 20+**, `rclone` and `fuse3` on Linux.
 
+**One-line install** (clones to `~/.local/share/Tele2Drive`, puts `tele2d` in `~/.local/bin`,
+installs Node via apt if missing, downloads rclone):
+
 ```bash
-git clone https://github.com/dimzfrantic/tele2drive.git
+curl -fsSL https://raw.githubusercontent.com/alfiwillianz/Tele2Drive/main/install.sh | bash
+# add --service to also install the systemd user service (starts on login)
+```
+
+**Or from source:**
+
+```bash
+git clone https://github.com/alfiwillianz/Tele2Drive.git
 cd tele2drive
 npm install
 # rclone: either install it (apt install rclone) or drop the Linux binary in vendor/rclone
@@ -230,7 +240,7 @@ use an SSH tunnel: `ssh -L 8765:127.0.0.1:8765 your-server`.
 Requires **Node.js 20+** and Linux.
 
 ```bash
-git clone https://github.com/dimzfrantic/tele2drive.git
+git clone https://github.com/alfiwillianz/Tele2Drive.git
 cd tele2drive
 npm install
 ```

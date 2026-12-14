@@ -92,10 +92,11 @@ async function serviceUninstall(system) {
     return;
   }
   const dir = system ? '/etc/systemd/system' : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'systemd', 'user');
+  await systemd(['stop', SERVICE], system); // para o daemon que o serviço iniciou
   await systemd(['disable', SERVICE], system);
   fs.rmSync(path.join(dir, SERVICE), { force: true });
   await systemd(['daemon-reload'], system);
-  console.log('Service removed.');
+  console.log('Service removed (and stopped).');
 }
 
 async function serviceStatus(system) {
