@@ -67,8 +67,9 @@ WantedBy=${system ? 'multi-user.target' : 'default.target'}
 
 async function serviceInstall(system) {
   if (system && typeof process.getuid === 'function' && process.getuid() !== 0) {
-    // precisa de root para escrever em /etc/systemd e montar o ext4
-    const r = spawn('sudo', [process.argv[1], 'service', 'install', '--system'], { stdio: 'inherit' });
+    // precisa de root para escrever em /etc/systemd e montar o ext4.
+    // Re-executa com node explícito: o shebang sozinho falha com o secure_path do sudo.
+    const r = spawn('sudo', [process.execPath, path.resolve(process.argv[1]), 'service', 'install', '--system'], { stdio: 'inherit' });
     r.on('exit', (code) => process.exit(code || 0));
     return;
   }
@@ -87,7 +88,7 @@ async function serviceInstall(system) {
 
 async function serviceUninstall(system) {
   if (system && typeof process.getuid === 'function' && process.getuid() !== 0) {
-    const r = spawn('sudo', [process.argv[1], 'service', 'uninstall', '--system'], { stdio: 'inherit' });
+    const r = spawn('sudo', [process.execPath, path.resolve(process.argv[1]), 'service', 'uninstall', '--system'], { stdio: 'inherit' });
     r.on('exit', (code) => process.exit(code || 0));
     return;
   }
