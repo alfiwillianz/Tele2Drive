@@ -50,8 +50,8 @@ class TelegramStorage {
       connectionRetries: 10,
       autoReconnect: true,
       deviceModel: 'Tele2Drive',
-      appVersion: '0.11.1',
-      systemVersion: 'Windows',
+      appVersion: '0.12.0',
+      systemVersion: process.platform === 'linux' ? 'Linux' : 'Windows',
     });
     this.client.setLogLevel('error');
     this.peer = null; // InputPeerChannel
@@ -359,6 +359,39 @@ class TelegramStorage {
   async mensagensExistem(ref, ids) {
     const msgs = await this.client.getMessages(this._peerDe(ref), { ids });
     return ids.map((_, i) => !!(msgs[i] && msgs[i].media && !(msgs[i] instanceof Api.MessageEmpty)));
+  }
+
+  /**
+   * Última mensagem de cada documento cujo nome começa por 'prefix' (usado pelas partes
+   * da imagem ext4: 'tele2drive.img.partNNN'). Devolve [{msgId, name, size}].
+   */
+  async findParts(prefix) {
+    const best = new Map();
+    const pegar = (msgs) => {
+      for (const m of msgs || []) {
+        const info = infoMidia(m);
+        if (!info || !info.name || !info.name.startsWith(prefix)) continue;
+        const cur = best.get(info.name);
+        if (!cur || m.id > cur.id) best.set(info.name, { msgId: m.id, name: info.name, size: info.size });
+      }
+    };
+    pegar(await this.client.getMessages(this.peer, { limit: 100 }));
+    if (!best.size) pegar(await this.client.getMessages(this.peer, { limit: 100, search: prefix }));
+    if (!best.size) {
+      for await (const { msg, info } of this.varrerCanal(this.peer, 0)) {
+        if (!info || !info.name || !info.name.startsWith(prefix)) continue;
+        const cur = best.get(info.name);
+        if (!cur || msg.id > cur.id) best.set(info.name, { msgId: msg.id, name: info.name, size: info.size });
+      }
+    }
+    return [...best.values()];
+  }
+
+  /** Baixa um documento inteiro (Buffer). Usado pelas partes da imagem ext4. */
+  async downloadDoc(msgId) {
+    const [msg] = await this.client.getMessages(this.peer, { ids: [msgId] });
+    if (!msg || !msg.media || !msg.media.document) throw Object.assign(new Error(`Message ${msgId} not found`), { code: 'ENOENT' });
+    return Buffer.from(await this.client.downloadMedia(msg, {}));
   }
 
   async canalExiste(ref) {
@@ -710,7 +743,8 @@ async function validarChave(apiId, apiHash) {
   if (!Number.isInteger(id) || id <= 0) throw new Error('api_id must be a number.');
   if (!/^[0-9a-f]{32}$/.test(hash)) throw new Error('api_hash must be 32 hexadecimal characters (0-9, a-f).');
   const c = new TelegramClient(new StringSession(''), id, hash, {
-    connectionRetries: 1, autoReconnect: false, deviceModel: 'Tele2Drive', appVersion: '0.11.1', systemVersion: 'Windows',
+    connectionRetries: 1, autoReconnect: false, deviceModel: 'Tele2Drive', appVersion: '0.12.0',
+    systemVersion: process.platform === 'linux' ? 'Linux' : 'Windows',
   });
   c.setLogLevel('error');
   try {

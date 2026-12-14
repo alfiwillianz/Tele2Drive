@@ -1,7 +1,7 @@
 'use strict';
 // Teste de ponta a ponta SEM Telegram: armazenamento falso em pasta local,
-// servidor WebDAV real e montagem real com rclone + WinFsp.
-// Uso: node test/test-drive.js
+// servidor WebDAV real e montagem real com rclone + FUSE (Linux).
+// Uso: node test/test-drive.js   (pula a montagem se fusermount3/rclone não existirem)
 const fs = require('fs');
 const fsp = fs.promises; // na unidade montada use SEMPRE async: o mesmo processo serve os arquivos
 const os = require('os');
@@ -10,7 +10,7 @@ const crypto = require('crypto');
 const assert = require('assert');
 const { IndexStore } = require('../src/index-store');
 const { DriveServer } = require('../src/webdav');
-const { Mounter, freeLetters } = require('../src/mount');
+const { Mounter, fuseAvailable, mountedAt } = require('../src/mount');
 
 class FakeStorage {
   constructor(dir) { this.dir = dir; this.n = 1; this.uploads = 0; this.deleted = []; fs.mkdirSync(dir, { recursive: true }); }
@@ -53,18 +53,26 @@ const sha = (b) => crypto.createHash('sha1').update(b).digest('hex');
   assert.strictEqual(storage.uploads, 1, 'mover não pode reenviar');
   console.log('OK: HTTP (PROPFIND, MKCOL, PUT, Range, MOVE, token)');
 
-  // 2) montagem real
-  const letter = (await freeLetters()).reverse()[0];
-  const mounter = new Mounter({ rclonePath: path.join(__dirname, '..', 'vendor', 'rclone.exe'), cacheDir: path.join(base, 'cache'), log: (...a) => console.log(...a) });
-  const m = await mounter.mount({ letter, port, token, label: 'TeleDiscoTeste', cacheSizeGB: 1 });
+  // 2) montagem real (FUSE via rclone) — pula se o ambiente não tiver FUSE/rclone
+  const rclone = path.join(__dirname, '..', 'vendor', 'rclone');
+  if (!fuseAvailable() || !fs.existsSync(rclone)) {
+    console.log('SKIP: montagem FUSE (fusermount3 ou vendor/rclone ausente)');
+    await server.close();
+    console.log('\nTESTES HTTP PASSARAM (montagem pulada)');
+    process.exit(0);
+  }
+  const point = path.join(base, 'unidade');
+  const mounter = new Mounter({ rclonePath: rclone, cacheDir: path.join(base, 'cache'), log: (...a) => console.log(...a) });
+  const m = await mounter.mount({ point, port, token, label: 'TeleDiscoTeste', cacheSizeGB: 1 });
   console.log('montado', m);
   try {
-    const root = `${letter}:\\`;
+    assert.ok(await mountedAt(point), 'ponto não aparece em /proc/mounts');
+    const root = point;
     const ls = await fsp.readdir(root);
     assert.deepStrictEqual(ls, ['Pasta A']);
     const got = await fsp.readFile(path.join(root, 'Pasta A', 'renomeado.bin'));
     assert.strictEqual(sha(got), sha(data), 'leitura pela unidade difere');
-    console.log('OK: leitura pela unidade', letter);
+    console.log('OK: leitura pela unidade', point);
 
     await fsp.mkdir(path.join(root, 'Nova Pasta', 'Sub'), { recursive: true });
     const big = crypto.randomBytes(12 * 1024 * 1024);

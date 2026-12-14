@@ -6,7 +6,8 @@ const crypto = require('crypto');
 const { IndexStore } = require('./index-store');
 const { TelegramStorage } = require('./telegram');
 const { DriveServer } = require('./webdav');
-const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo } = require('./mount');
+const { Mounter, fuseAvailable, limparCacheAntigo, expandPoint } = require('./mount');
+const { Ext4Image } = require('./ext4img');
 const { lerChaveEmbutida } = require('./chave-api');
 const QRCode = require('qrcode');
 const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal } = require('./sync');
@@ -47,9 +48,12 @@ class Engine {
     this.tg = null;
     this.index = new IndexStore(path.join(dataDir, 'indice.json'));
     this.server = null;
-    this.mounter = new Mounter({ rclonePath, cacheDir: path.join(this._pastaCache(), 'cache'), log: this.log });
+    this.mounter = new Mounter({
+      rclonePath, cacheDir: path.join(this._pastaCache(), 'cache'), log: this.log,
+      makeExt4: () => new Ext4Image({ dataDir: this.dataDir, config: this.config, getStorage: () => this.tg, saveConfig: (c) => this.saveConfig(c), log: this.log }),
+    });
     this.mounter.onUnexpectedExit = () => { this.miniaturas.parar(); this.log('The drive was unmounted unexpectedly.'); this._emit(); };
-    this.miniaturas = new Miniaturas({ dir: dataDir, index: this.index, letra: () => (this.mounter.mode === 'rclone' ? this.mounter.letter : null), log: this.log, onChange: () => this._emit() });
+    this.miniaturas = new Miniaturas({ dir: dataDir, index: this.index, letra: () => (this.mounter.mode === 'rclone' ? this.mounter.point : null), log: this.log, onChange: () => this._emit() });
     this.user = null;
     // reconectando | desconectado | aguardando-qr | aguardando-codigo | aguardando-senha | conectado | montado
     this.status = this.config.session && this._api() ? 'reconectando' : 'desconectado';
@@ -62,8 +66,6 @@ class Engine {
   /** Onde ficam os caches (padrão: pasta de dados; a pessoa pode escolher outro disco em Opções). */
   _pastaCache() { return this.config.pastaCache || this.dataDir; }
   _limitePrevias() { const mb = this.config.cachePreviasMB; return mb === undefined || mb === null ? 1024 : Math.max(0, Number(mb) || 0); }
-
-  async refreshLetters() { this._letters = await freeLetters(this.mounter.letter); this._emit(); return this._letters; }
 
   _emit() { clearTimeout(this._emitT); this._emitT = setTimeout(() => this.onState(this.state()), 100); }
 
@@ -78,15 +80,20 @@ class Engine {
       phone: this._phone || '',
       qr: this.qr,
       channel: this.config.channel ? { title: this.config.channel.title } : null,
-      mounted: this.mounter.letter ? { letter: this.mounter.letter, mode: this.mounter.mode } : null,
-      letter: this.config.letter || 'T',
+      mounted: this.mounter.point ? { point: this.mounter.point, mode: this.mounter.mode } : null,
+      point: this.config.point || '~/Tele2Drive',
       cacheSizeGB: this.config.cacheSizeGB || 10,
       modoEnvio: this.config.modoEnvio === 'cache' ? 'cache' : 'direto',
       pastaCache: this._pastaCache(),
       cachePreviasMB: this._limitePrevias(),
       cifra: this._cifraInfo(),
-      freeLetters: this._letters || [],
-      winfsp: winfspInstalled(),
+      fuse: fuseAvailable(),
+      ext4: {
+        sizeGB: this.config.imgGB || 8,
+        syncMin: this.config.imgSyncMin === undefined || this.config.imgSyncMin === null ? 10 : this.config.imgSyncMin,
+        ultimo: this.config.imgUltimoSync || null,
+        montado: this.mounter.mode === 'ext4',
+      },
       rclone: this.mounter.hasRclone(),
       stats: s,
       activity: this._atividadeVisivel(),
@@ -595,23 +602,46 @@ class Engine {
     this.log('Local server ready on port', this.server.port);
   }
 
-  async mount(letter) {
+  /**
+   * Monta a unidade. ponto: pasta no Linux (padrão ~/Tele2Drive). modo: 'rclone' (FUSE,
+   * padrão, sem root) ou 'ext4' (imagem de disco em loop, precisa de root).
+   */
+  async mount({ point, modo } = {}) {
     if (!this.server) throw new Error('Sign in to Telegram first.');
-    if (this.mounter.letter) return this.state();
-    if (letter) { this.config.letter = letter; this.saveConfig(this.config); }
-    else {
-      // automático: usa a letra salva (padrão T) ou a primeira livre a partir do fim
-      const livres = await freeLetters();
-      const pref = this.config.letter || 'T';
-      if (!livres.includes(pref) && livres.length) { this.config.letter = livres.includes('T') ? 'T' : livres[livres.length - 1]; this.saveConfig(this.config); }
-    }
-    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'Tele2Drive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache' });
+    if (this.mounter.point) return this.state();
+    const p = expandPoint(point || this.config.point || '~/Tele2Drive');
+    this.config.point = p;
+    this.saveConfig(this.config);
+    const r = await this.mounter.mount({
+      point: p, modo: modo === 'ext4' ? 'ext4' : 'rclone',
+      port: this.server.port, token: this.token, label: 'Tele2Drive',
+      cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache',
+    });
     this.status = 'montado';
     if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
     this._limparDisco(r.mode === 'rclone' && this.config.modoEnvio === 'cache');
-    this.log(`Drive ${r.letter}: mounted (${r.mode === 'rclone' ? 'full mode' : 'native mode'}).`);
+    this.log(`Drive mounted at ${r.point} (${r.mode === 'ext4' ? 'ext4 image' : 'FUSE'}).`);
     this._emit();
     return this.state();
+  }
+
+  /** Opções do modo imagem ext4 (tamanho e intervalo de envio). Devolve true se precisa remontar. */
+  setOpcoesExt4({ imgGB, imgSyncMin }) {
+    let remontar = false;
+    if (imgGB !== undefined) {
+      const gb = Math.max(1, Math.min(2048, Math.round(Number(imgGB) || 8)));
+      if ((this.config.imgGB || 8) !== gb) {
+        this.config.imgGB = gb;
+        if (this.mounter.mode === 'ext4' && this.mounter.ext4) remontar = true; // tamanho só cresce com a imagem montada
+      }
+    }
+    if (imgSyncMin !== undefined) {
+      this.config.imgSyncMin = Math.max(0, Math.min(1440, Math.round(Number(imgSyncMin) || 0)));
+      if (this.mounter.mode === 'ext4' && this.mounter.ext4) this.mounter.ext4.iniciarSync();
+    }
+    this.saveConfig(this.config);
+    this._emit();
+    return remontar && !!this.mounter.point;
   }
 
   /** Libera espaço: caches antigos do rclone e arquivos temporários de versões anteriores. */
@@ -677,7 +707,12 @@ class Engine {
     if (pastaCache !== undefined) {
       const nova = pastaCache ? String(pastaCache) : '';
       if ((this.config.pastaCache || '') !== nova) {
-        if (nova) fs.mkdirSync(nova, { recursive: true });
+        if (nova) {
+          fs.mkdirSync(nova, { recursive: true });
+          if (this.mounter.point && (nova === this.mounter.point || nova.startsWith(this.mounter.point + path.sep))) {
+            throw new Error('The cache cannot live inside the Tele2Drive mount itself.');
+          }
+        }
         this.config.pastaCache = nova || undefined;
         this.mounter.cacheDir = path.join(this._pastaCache(), 'cache');
         if (this.tg && this.tg.previas) { this.tg.previas.limpar().catch(() => {}); }
@@ -702,7 +737,7 @@ class Engine {
       }
     }
     this._emit();
-    return remontar && !!this.mounter.letter;
+    return remontar && !!this.mounter.point;
   }
 
   _scheduleBackup() {

@@ -1,5 +1,6 @@
 'use strict';
-// Ícones/miniaturas: leitura "preguiçosa", região de ícones do .exe e o pré-carregador do Windows.
+// Ícones/miniaturas: leitura "preguiçosa", região de ícones do .exe e o pré-carregador.
+// No Linux não há regedit.exe/electron.exe: o teste usa um PE sintético.
 const assert = require('assert');
 const os = require('os');
 const path = require('path');
@@ -10,7 +11,26 @@ const { Miniaturas } = require('../src/miniaturas');
 const MB = 1024 * 1024;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tdicones-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
+
+// PE mínimo (PE32+) com uma seção cujos dados "raw" ficam em ptrRaw no arquivo.
+// regiaoIconesPE lê: MZ, e_lfanew, PE\0\0, nSec, SizeOfOptionalHeader, magic,
+// data directory de recursos (rva/tam) e a tabela de seções (va/vtam/ptrRaw).
+function cabecalhoPE({ ptrRaw, rvaTam }) {
+  const buf = Buffer.alloc(512);
+  buf.write('MZ', 0);
+  buf.writeUInt32LE(128, 0x3c);            // e_lfanew
+  buf.write('PE\0\0', 128);
+  buf.writeUInt16LE(1, 128 + 6);           // número de seções
+  buf.writeUInt16LE(240, 128 + 20);        // SizeOfOptionalHeader (PE32+)
+  buf.writeUInt16LE(0x20b, 152);           // magic PE32+
+  buf.writeUInt32LE(0x1000, 280);          // rva do diretório de recursos (dirs+16)
+  buf.writeUInt32LE(rvaTam, 284);          // tamanho do diretório de recursos (dirs+20)
+  const s = 152 + 240;                     // tabela de seções (opt + optTam)
+  buf.writeUInt32LE(0x2000, s + 8);        // VirtualSize
+  buf.writeUInt32LE(0x1000, s + 12);       // VirtualAddress
+  buf.writeUInt32LE(ptrRaw, s + 20);       // PointerToRawData
+  return buf;
+}
 
 (async () => {
   // ---------- leitura: abrir o começo de um arquivo não baixa 16 MB ----------
@@ -18,7 +38,7 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   let pedidos = [], simult = 0, maxSimult = 0;
   tg._getChunk = async (part, o) => { pedidos.push(o); simult++; maxSimult = Math.max(maxSimult, simult); await sleep(30); simult--; return Buffer.alloc(MB, 1); };
   const part = { msgId: 1, size: 64 * MB };
-  for await (const b of tg.readRange(part, 0, 16 * MB - 1)) { assert.ok(b.length); break; } // Windows leu o começo e fechou
+  for await (const b of tg.readRange(part, 0, 16 * MB - 1)) { assert.ok(b.length); break; } // leu o começo e fechou
   await sleep(100);
   assert.ok(pedidos.length <= 2, `miniatura baixou ${pedidos.length} pedaços (esperado <= 2)`);
   pedidos = []; maxSimult = 0;
@@ -28,21 +48,37 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   assert.strictEqual(maxSimult, 4, 'leitura contínua (cópia) acelera para 4 em paralelo');
   console.log('OK: ler o começo baixa 1-2 pedaços; cópia continua em 4 paralelos');
 
-  // ---------- região dos ícones de um .exe de verdade ----------
-  const exe = fs.readFileSync(EXE);
+  // ---------- região dos ícones de um .exe de verdade (PE sintético pequeno) ----------
+  const exePath = path.join(tmp, 'pequeno.exe');
+  {
+    const fd = fs.openSync(exePath, 'w');
+    fs.writeSync(fd, cabecalhoPE({ ptrRaw: 4096, rvaTam: 512 }), 0, 512, 0);
+    fs.writeSync(fd, Buffer.alloc(512, 0x52), 0, 512, 4096); // bytes "de recursos"
+    fs.closeSync(fd);
+  }
+  const exe = fs.readFileSync(exePath);
   const r = regiaoIconesPE(exe.subarray(0, MB));
   assert.ok(r && r.inicio > 0 && r.inicio + r.tam <= exe.length, 'achou a seção de recursos do .exe');
+  assert.strictEqual(r.inicio, 4096, 'inicio deve ser o offset raw da seção');
   assert.strictEqual(regiaoIconesPE(Buffer.from('não é exe')), null);
-  console.log(`OK: ícones do regedit.exe ficam em ${r.inicio}..${r.inicio + r.tam} (${exe.length} bytes)`);
+  console.log(`OK: ícones do PE sintético ficam em ${r.inicio}..${r.inicio + r.tam} (${exe.length} bytes)`);
 
   // .exe grande (ícones no fim): ao abrir a pasta, busca o começo E o pedaço dos ícones; depois vem do disco
-  const ELECTRON = path.join(__dirname, '..', 'node_modules', 'electron', 'dist', 'electron.exe');
+  const tamGrande = 150 * MB;
+  const ptrRaw = tamGrande - 2 * MB;
+  const ELECTRON = path.join(tmp, 'grande.exe');
+  {
+    const fd = fs.openSync(ELECTRON, 'w');
+    fs.ftruncateSync(fd, tamGrande); // esparso: só o cabeçalho e o fim ocupam disco
+    fs.writeSync(fd, cabecalhoPE({ ptrRaw, rvaTam: MB }), 0, 512, 0);
+    fs.writeSync(fd, Buffer.alloc(MB, 0x45), 0, MB, ptrRaw);
+    fs.closeSync(fd);
+  }
   const fd = fs.openSync(ELECTRON, 'r');
-  const tamGrande = fs.fstatSync(fd).size;
   const lerArq = (o, n) => { const b = Buffer.alloc(Math.min(n, tamGrande - o)); fs.readSync(fd, b, 0, b.length, o); return b; };
   const grande = { subarray: (s, e) => lerArq(s, e - s) };
   const pe = regiaoIconesPE(lerArq(0, MB));
-  assert.ok(pe.inicio > 100 * MB, 'no electron.exe os ícones ficam lá no fim');
+  assert.ok(pe.inicio > 100 * MB, 'no .exe grande os ícones ficam lá no fim');
   const dir = path.join(tmp, 'previas');
   const falso = () => {
     const t = new TelegramStorage({ apiId: 1, apiHash: 'a'.repeat(32), session: '', cacheDir: dir });
@@ -66,28 +102,29 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   assert.deepStrictEqual(baixados, [], 'cabeçalho e ícones vieram do cache em disco');
   console.log('OK: .exe — começo e pedaço dos ícones pré-carregados e guardados');
 
-  // ---------- pré-carregador do Windows (thumbcache/iconcache) ----------
-  const pasta = path.join(tmp, 'unidade');
-  fs.mkdirSync(pasta);
-  const foto = path.join(process.env.SystemRoot, 'Web', 'Wallpaper', 'Windows', 'img0.jpg');
-  const arqs = [];
-  if (fs.existsSync(foto)) { fs.copyFileSync(foto, path.join(pasta, 'foto.jpg')); arqs.push('foto.jpg'); }
-  fs.copyFileSync(EXE, path.join(pasta, 'programa.exe')); arqs.push('programa.exe');
-  fs.writeFileSync(path.join(pasta, 'nota.txt'), 'x'); // não precisa de miniatura
-  const raiz = pasta.slice(2).replace(/\\/g, '/'); // sem "C:"
+  // ---------- pré-carregador (PowerShell: só no Windows) ----------
   const nodes = new Map();
-  for (const a of [...arqs, 'nota.txt']) nodes.set(a, { type: 'file', path: `${raiz}/${a}`, size: 10, mtime: 1 });
-  const m = new Miniaturas({ dir: tmp, index: { nodes }, letra: () => pasta[0] });
+  nodes.set('foto.jpg', { type: 'file', path: `\\unidade/foto.jpg`, size: 10, mtime: 1 });
+  nodes.set('programa.exe', { type: 'file', path: `\\unidade/programa.exe`, size: 10, mtime: 1 });
+  nodes.set('nota.txt', { type: 'file', path: `\\unidade/nota.txt`, size: 10, mtime: 1 });
+  const m = new Miniaturas({ dir: tmp, index: { nodes }, letra: () => 'C' });
   m.iniciar(0);
-  for (let i = 0; i < 900 && (m.info().feitos < arqs.length); i++) await sleep(100);
+  if (process.platform === 'win32') {
+    for (let i = 0; i < 900 && (m.info().feitos < 2); i++) await sleep(100);
+  }
   const inf = m.info();
   m.parar();
-  assert.strictEqual(inf.total, arqs.length, 'só arquivos com ícone/miniatura entram');
-  assert.strictEqual(inf.feitos, arqs.length, 'gerou ícones/miniaturas');
-  const m2 = new Miniaturas({ dir: tmp, index: { nodes }, letra: () => pasta[0] });
-  assert.strictEqual(m2._candidatos().length, 0, 'não refaz depois de reiniciar');
-  console.log(`OK: pré-carregador gerou ${inf.feitos} ícones/miniaturas pelo Windows`);
+  if (process.platform === 'win32') {
+    assert.strictEqual(inf.total, 2, 'só arquivos com ícone/miniatura entram');
+    assert.strictEqual(inf.feitos, 2, 'gerou ícones/miniaturas');
+    console.log(`OK: pré-carregador gerou ${inf.feitos} ícones/miniaturas pelo Windows`);
+  } else {
+    assert.strictEqual(inf.suportado, false, 'no Linux não há PowerShell: pré-carregador desligado');
+    assert.strictEqual(inf.feitos, 0);
+    console.log('OK: pré-carregador desligado no Linux (suportado=false)');
+  }
 
+  fs.closeSync(fd);
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('TUDO OK');
   process.exit(0);

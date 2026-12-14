@@ -6,7 +6,51 @@ and a built-in form for using your own Telegram app key.
 
 Upstream is kept as the `upstream` remote (branch `upstream/main`) so updates can be rebased in.
 
-## Build
+## Linux port (v0.12.0) — current state
+
+The app was ported from Windows/Electron to **Linux-only, headless daemon + web UI**:
+
+- **Electron removed.** `main.js`/`preload.js` are gone. `daemon.js` is a plain Node process:
+  an HTTP server that serves `renderer/` (the web UI), exposes the old IPC handlers as
+  `POST /api/<nome>`, and pushes `estado`/`erro` over SSE (`/api/events`). It binds to
+  `127.0.0.1` only; a second instance detects the first via `/api/estado` and exits.
+- **CLI** `bin/tele2d.js` (`npm link` → `tele2d`): start/stop/status/mount/unmount/open/url/service.
+- **Secrets**: no DPAPI/safeStorage — `config.json` secrets (`apiHash`, `session`, `chaveCifra`)
+  are AES-256-GCM encrypted with `dados/chave-local.bin` (0600). The `l1:` format is the same as
+  the old Electron fallback, and a Windows config copied over is preserved (DPAPI values that
+  cannot be decrypted stay in the file untouched).
+- **Mounting** (`src/mount.js` rewritten): no drive letters, no WinFsp, no `net use`.
+  - **FUSE mode (default):** `rclone mount :webdav: <point>` with the same flags as before
+    (minus the WinFsp-only `-o FileSystemName`). Needs `/dev/fuse` + `fusermount3` (`fuse3`),
+    no root. Mount state is read from `/proc/mounts` (never by stat-ing the point — deadlock rule).
+  - **ext4 image mode** (`src/ext4img.js`, new): a disk image (`dados/tele2drive.img`, sparse,
+    default 8 GB, Options › ext4 image) stored in the main channel as documents
+    `tele2drive.img.partNNN` (1.9 GB parts, old parts deleted after each upload). Mount = download
+    remote image (or create local), `mkfs.ext4` if needed, `losetup -f --show` + `mount` —
+    **needs root** (`/dev/loop-control` is root:disk). Unmount = `sync` + `umount` + `losetup -d`
+    + upload. Periodic upload while mounted (default 10 min, 0 = only on unmount).
+    Last writer wins across machines (the channel is the source of truth).
+- **Web UI** (`renderer/client.js`, new): recreates the old `window.api` (preload bridge) over
+  fetch + EventSource, so `renderer/app.js` keeps working almost unchanged. UI changes: mount
+  point + mode selector instead of drive letter, FUSE notice instead of WinFsp, cache folder is a
+  text field instead of a folder picker, "Start on login" toggles the systemd user service,
+  ext4 options card (image size + upload interval), thumbnails note "Windows-only".
+- **miniaturas.js**: the PowerShell thumbnail worker is Windows-only; on Linux `iniciar()` is a
+  no-op and `info().suportado` is false. The read cache (prévias) still works everywhere.
+- **systemd**: `tele2d service install` writes a user unit; `--system` writes a root unit (needed
+  for ext4 mode). `Options › Start on login` enables/disables the user unit via `systemctl --user`.
+- **Tests**: `test-drive.js` mounts via rclone+FUSE (skips without `fuse3`/`vendor/rclone`);
+  `test-icones.js` uses a synthetic PE instead of regedit.exe/electron.exe; new
+  `test-ext4img.js` covers image create/mkfs/upload/download/grow offline (fake storage).
+  All suites run on plain Node.
+- **Data folder**: `~/.local/share/Tele2Drive/dados` (XDG), overridable with `TELEDISCO_DATA_DIR`.
+  Port: `TELEDISCO_PORT` (default 8765). rclone: `TELEDISCO_RCLONE` or `vendor/rclone` or PATH.
+
+The rest of this file describes the **Windows/Electron era** (v0.10–0.11) and is kept for history;
+the `build/` scripts that mention Electron, electron-builder, WinFsp or NSIS are Windows-era tools
+that no longer run here.
+
+## Build (Windows era — historical)
 
 Requires Node 20+ and Windows. On this machine the caches must live off the system drive (C: is
 nearly full):
@@ -147,15 +191,22 @@ Tests: `test/test-atualizacao.js` (comparison, cache interval, skip logic, fetch
 and `build/verify-update-banner.js` (real renderer in a hidden Electron window: banner hidden/shown,
 download click, skip click).
 
-## Known limitations
+## Known limitations (Linux port)
 
-- WinFsp must be installed for the drive to accept files over 50 MB. The installer bundles
-  `vendor/winfsp.msi`; in dev mode the app offers an "Install WinFsp" button. Without it the app
-  falls back to `net use`, which needs an interactive credential prompt.
-- `test/test-drive.js` needs WinFsp installed; the other five suites run offline.
-- No code-signing certificate: SmartScreen warns only for files that carry a Mark-of-the-Web, so a
-  locally built installer shows no warning — one copied from the internet will.
-- Vendor binaries (`vendor/rclone.exe` 1.76.0, `vendor/winfsp.msi` 2.2.26323) are gitignored and
-  must be downloaded again on a fresh clone.
-- The embedded key stays extractable from the .exe (XOR obfuscation). If this build is ever shared,
-  build a variant without `src/chave-api.dat` so each user must enter their own key.
+- ext4 image mode needs root (loop mount): run `tele2d service install --system`, or add a sudoers
+  rule. FUSE mode needs no root.
+- ext4 image mode is last-writer-wins across machines: the image is uploaded on unmount and
+  periodically while mounted; if the daemon crashes, changes since the last upload are lost.
+- The image has a fixed size (grow only: Options › ext4 image › image size; shrinking needs manual
+  `resize2fs`). Filling it up means growing the image.
+- The web UI binds to 127.0.0.1 only (SSH tunnel for remote access). No authentication: anyone who
+  can reach the port controls the drive.
+- Icon/thumbnail pre-loading (miniaturas) is Windows-only (PowerShell worker); the read cache
+  (prévias) still works on Linux.
+- `test-drive.js` needs `fuse3` + `vendor/rclone`; it skips otherwise. The other suites run offline.
+- Vendor binaries (`vendor/rclone` 1.76.1) are gitignored and must be downloaded again on a fresh
+  clone (see README › Build from source).
+- The embedded key stays extractable from the checkout (XOR obfuscation). If this build is ever
+  shared, build a variant without `src/chave-api.dat` so each user must enter their own key.
+- The Windows-era `build/` scripts (electron-builder, NSIS, verify-asar, verify-login-flow) no
+  longer run; they are kept for history.

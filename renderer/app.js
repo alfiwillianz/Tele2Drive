@@ -83,32 +83,29 @@ function render(s) {
   // drive panel
   const m = s.mounted;
   $('disco').classList.toggle('montado', !!m);
-  $('discoTitulo').textContent = m ? `Tele2Drive (${m.letter}:)` : 'Tele2Drive';
-  $('discoSub').textContent = m ? 'Mounted — open it in File Explorer like a normal drive' : (logado ? 'Ready to mount' : 'Disconnected');
+  $('discoTitulo').textContent = 'Tele2Drive';
+  $('discoSub').textContent = m ? `Mounted at ${m.point} — open it in your file manager` : (logado ? 'Ready to mount' : 'Disconnected');
   $('discoUso').textContent = `${fmt(s.stats.bytes)} used · unlimited space`;
   $('btMontar').classList.toggle('oculto', !!m);
   $('btAbrir').classList.toggle('oculto', !m);
   $('btDesmontar').classList.toggle('oculto', !m);
-  $('letra').disabled = !!m;
-  const sel = $('letra');
-  const letras = [...new Set([...(m ? [m.letter] : []), ...s.freeLetters])].sort();
-  const atual = m ? m.letter : (sel.value || s.letter);
-  if (sel.dataset.l !== letras.join()) {
-    sel.innerHTML = letras.map((L) => `<option value="${L}">${L}:</option>`).join('');
-    sel.dataset.l = letras.join();
-  }
-  sel.value = letras.includes(atual) ? atual : (letras.includes(s.letter) ? s.letter : letras[letras.length - 1] || '');
+  $('ponto').disabled = !!m;
+  $('modo').disabled = !!m;
+  if (!m && !$('ponto').dataset.editado) $('ponto').value = s.point || '~/Tele2Drive';
   $('nArq').textContent = s.stats.files.toLocaleString('en-US');
   $('nPastas').textContent = s.stats.dirs.toLocaleString('en-US');
   $('nUso').textContent = fmt(s.stats.bytes);
-  $('nModo').textContent = m ? (m.mode === 'rclone' ? 'Full' : 'Native') : '—';
-  $('avisoWinfsp').classList.toggle('oculto', s.winfsp);
+  $('nModo').textContent = m ? (m.mode === 'ext4' ? 'ext4' : 'FUSE') : '—';
+  $('avisoFuse').classList.toggle('oculto', s.fuse);
   if (s.channel) $('nomeCanal').textContent = s.channel.title;
   const mi = s.miniaturas;
-  $('infoMiniaturas').textContent = !mi || !mi.ligado ? 'Off.' : !s.mounted ? 'Starts when the drive is mounted.'
+  $('infoMiniaturas').textContent = !mi || !mi.ligado ? 'Off.' : mi.suportado === false ? 'Preloading icons and thumbnails is Windows-only.'
+    : !s.mounted ? 'Starts when the drive is mounted.'
     : mi.total ? `${mi.feitos.toLocaleString('en-US')} of ${mi.total.toLocaleString('en-US')} ready${mi.rodando ? ' — preparing...' : mi.feitos >= mi.total ? ' ✓' : ''}` : (mi.ativo ? 'Starting...' : '');
   $('infoPrevias').textContent = s.previas ? `In use: ${fmt(s.previas.bytes)} of ${fmt(s.previas.limite)} (${s.previas.arquivos.toLocaleString('en-US')} previews)` : (s.cachePreviasMB === 0 ? 'Off: nothing is stored on disk.' : '');
   $('infoPastaCache').textContent = s.pastaCache || '';
+  const ex = s.ext4 || {};
+  $('infoImg').textContent = `${ex.sizeGB || 8} GB image · upload interval: ${ex.syncMin === 0 ? 'only on unmount' : `every ${ex.syncMin} min`}${ex.ultimo ? ` · last upload ${new Date(ex.ultimo).toLocaleString()}` : ''}`;
   renderCifra(s.cifra);
   renderChave(s.apiKey);
 
@@ -181,15 +178,13 @@ for (const [inp, bt] of [['tel', 'btCodigo'], ['cod', 'btEntrar'], ['senha', 'bt
 
 $('btMontar').onclick = async () => {
   toast('Mounting the drive...');
-  if (await chamar($('btMontar'), 'montar', $('letra').value)) toast('Drive mounted! Open File Explorer.');
+  if (await chamar($('btMontar'), 'montar', $('ponto').value, $('modo').value)) toast('Drive mounted! Open it in your file manager.');
 };
 $('btAbrir').onclick = () => api.abrirUnidade();
 $('btOutraConta').onclick = () => { qrPedido = false; api.pararReconexao(); };
-$('btWinfsp').onclick = async () => { toast('Installing WinFsp... confirm the Windows prompt.'); if (await chamar($('btWinfsp'), 'instalarWinfsp')) toast('WinFsp installed! The drive now accepts files of any size.'); };
 $('btDesmontar').onclick = () => chamar($('btDesmontar'), 'desmontar');
-$('letra').addEventListener('focus', () => api.letras());
+$('ponto').addEventListener('input', () => { $('ponto').dataset.editado = '1'; });
 
-let pastaCacheEscolhida; // undefined = unchanged; '' = default
 const modoEscolhido = () => (document.querySelector('input[name=modoEnvio]:checked') || {}).value || 'direto';
 const atualizaModo = () => $('lblCache').classList.toggle('oculto', modoEscolhido() !== 'cache');
 document.querySelectorAll('input[name=modoEnvio]').forEach((r) => r.addEventListener('change', atualizaModo));
@@ -204,21 +199,21 @@ async function carregarOpcoes() {
   const sel = $('optPrevias');
   if (![...sel.options].some((x) => Number(x.value) === o.cachePreviasMB)) sel.add(new Option(`${o.cachePreviasMB} MB`, String(o.cachePreviasMB)));
   sel.value = String(o.cachePreviasMB);
-  pastaCacheEscolhida = undefined;
-  $('infoPastaCache').textContent = o.pastaCache;
+  $('optPastaCache').value = o.pastaCache || '';
+  $('infoPastaCache').textContent = o.pastaCache || '';
+  if (o.ext4) {
+    const sg = $('optImgGB'), ss = $('optImgSync');
+    if (![...sg.options].some((x) => Number(x.value) === o.ext4.sizeGB)) sg.add(new Option(`${o.ext4.sizeGB} GB`, String(o.ext4.sizeGB)));
+    sg.value = String(o.ext4.sizeGB);
+    if (![...ss.options].some((x) => Number(x.value) === o.ext4.syncMin)) ss.add(new Option(`${o.ext4.syncMin} minutes`, String(o.ext4.syncMin)));
+    ss.value = String(o.ext4.syncMin);
+  }
   atualizaModo();
 }
-$('btPastaCache').onclick = async () => {
-  const p = await chamar($('btPastaCache'), 'escolherPastaCache');
-  if (p) { pastaCacheEscolhida = p; $('infoPastaCache').textContent = p + '  (click Save)'; }
-};
-$('btPastaPadrao').onclick = () => { pastaCacheEscolhida = ''; $('infoPastaCache').textContent = 'Default folder (click Save)'; };
 $('btSalvarOpc').onclick = async () => {
-  const o = { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), miniaturas: $('optMiniaturas').checked, modoEnvio: modoEscolhido(), cachePreviasMB: Number($('optPrevias').value) };
-  if (pastaCacheEscolhida !== undefined) o.pastaCache = pastaCacheEscolhida;
+  const o = { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), miniaturas: $('optMiniaturas').checked, modoEnvio: modoEscolhido(), cachePreviasMB: Number($('optPrevias').value), pastaCache: $('optPastaCache').value.trim(), imgGB: Number($('optImgGB').value), imgSyncMin: Number($('optImgSync').value) };
   const r = await chamar($('btSalvarOpc'), 'salvarOpcoes', o);
   if (!r) return;
-  pastaCacheEscolhida = undefined;
   toast(r.remontar === 'feito' ? 'Options saved. The drive was remounted with the new mode.' : r.remontar === 'depois' ? 'Options saved. The new mode applies when the uploads finish and the drive is mounted again.' : 'Options saved.');
   carregarOpcoes();
 };

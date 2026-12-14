@@ -76,7 +76,9 @@ class Miniaturas {
     this.letra = letra;
     this.log = log || (() => {});
     this.onChange = onChange || (() => {});
-    this.ps = powershell || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    this.ps = powershell || (process.platform === 'win32'
+      ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : null); // no Linux não há PowerShell: o pré-carregador fica desligado
     this.arqFeitos = path.join(dir, 'miniaturas.json');
     this.feitos = new Map();
     try { for (const [k, t] of Object.entries(JSON.parse(fs.readFileSync(this.arqFeitos, 'utf8')))) if (Date.now() - t < VALIDADE) this.feitos.set(k, t); } catch {}
@@ -88,7 +90,7 @@ class Miniaturas {
   }
 
   iniciar(atraso = 45000) {
-    if (this.ativo) return;
+    if (this.ativo || !this.ps) return;
     this.ativo = true;
     clearTimeout(this._t1);
     this._t1 = setTimeout(() => this._ciclo(), atraso);
@@ -106,7 +108,10 @@ class Miniaturas {
   _matar() {
     const p = this.proc;
     this.proc = null;
-    if (p && p.pid) { try { p.kill(); } catch {} spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); }
+    if (p && p.pid) {
+      try { p.kill(); } catch {}
+      if (process.platform === 'win32') spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
+    }
   }
 
   /** Pasta aberta agora: os arquivos dela passam na frente. */
@@ -190,7 +195,7 @@ class Miniaturas {
     try { fs.writeFileSync(this.arqFeitos, JSON.stringify(Object.fromEntries(this.feitos))); } catch {}
   }
 
-  info() { return { ativo: this.ativo, rodando: !!this.proc, feitos: this._info.feitos, total: this._info.total, atual: this.atual }; }
+  info() { return { ativo: this.ativo, rodando: !!this.proc, feitos: this._info.feitos, total: this._info.total, atual: this.atual, suportado: !!this.ps }; }
 }
 
 module.exports = { Miniaturas, EXT_MINIATURA: EXT };

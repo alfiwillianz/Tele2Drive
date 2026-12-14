@@ -96,9 +96,13 @@
         <small id="discoUso">∞ free</small>
       </div>
       <div class="disco-acoes">
-        <label class="letra">Letter<select id="letra"></select></label>
+        <label class="letra">Mount point<input id="ponto" value="~/Tele2Drive" spellcheck="false"></label>
+        <label class="letra">Mode<select id="modo">
+          <option value="rclone">FUSE (rclone)</option>
+          <option value="ext4">ext4 image (root)</option>
+        </select></label>
         <button class="prim" id="btMontar">Mount drive</button>
-        <button class="sec oculto" id="btAbrir">Open in Explorer</button>
+        <button class="sec oculto" id="btAbrir">Open folder</button>
         <button class="sec oculto" id="btDesmontar">Unmount</button>
       </div>
     </div>
@@ -114,9 +118,8 @@
       <h2>Transfers</h2>
       <div id="atividade" class="atividade"><p class="vazio">No transfers right now.</p></div>
     </div>
-    <div class="aviso oculto" id="avisoWinfsp">
-      <span>The <b>WinFsp</b> component is missing: without it the drive only accepts files up to 50 MB. It ships with Tele2Drive, just install it (Windows will ask for permission).</span>
-      <button class="prim" id="btWinfsp">Install WinFsp</button>
+    <div class="aviso oculto" id="avisoFuse">
+      <span><b>FUSE is not available</b> on this system: the drive needs <code>/dev/fuse</code> and <code>fusermount3</code>. Install <b>fuse3</b>, or switch the mode to <b>ext4 image</b> (needs root).</span>
     </div>
   </section>
 
@@ -173,7 +176,7 @@
     <h1>Options</h1>
     <div class="cartao">
       <label class="chave"><input type="checkbox" id="optAutoMount"> Mount the drive automatically on startup</label>
-      <label class="chave"><input type="checkbox" id="optAutoStart"> Start with Windows (minimized to the tray)</label>
+      <label class="chave"><input type="checkbox" id="optAutoStart"> Start on login (systemd user service)</label>
       <h2>How copies go to Telegram</h2>
       <label class="chave opcao"><input type="radio" name="modoEnvio" value="direto"><span><b>Direct upload (recommended)</b><br><small>The file goes straight to Telegram while you copy. Nothing is stored on drive C:. The Windows copy window moves at the real upload pace, so it can take longer.</small></span></label>
       <label class="chave opcao"><input type="radio" name="modoEnvio" value="cache"><span><b>With disk cache</b><br><small>The copy finishes fast and the upload continues in the background. It also lets you edit files right on the drive (Word, Excel). It uses space in the cache folder.</small></span></label>
@@ -186,14 +189,29 @@
       </select></label>
       <p class="dica" id="infoPrevias"></p>
       <h2>Cache folder</h2>
-      <p class="dica">To avoid filling drive C:, put the cache on another drive (e.g. D:).</p>
+      <p class="dica">To avoid filling the system disk, put the cache on another disk.</p>
+      <label>Cache folder path<input id="optPastaCache" placeholder="leave empty for the default folder" spellcheck="false"></label>
       <p class="dica caminho" id="infoPastaCache"></p>
-      <div class="acoes"><button class="sec" id="btPastaCache">Choose another folder...</button><button class="sec" id="btPastaPadrao">Use the default folder</button></div>
       <h2>Icons and thumbnails</h2>
       <label class="chave"><input type="checkbox" id="optMiniaturas"> Preload icons and thumbnails for the whole drive in the background</label>
       <p class="dica">Prepares little by little, without getting in the way, the icons of programs and the thumbnails of photos, videos, PDFs, books and documents. Windows keeps all of it, so folders open with the icons ready — even after a restart. The folder you open goes first.</p>
       <p class="dica" id="infoMiniaturas"></p>
       <div class="acoes"><button class="prim" id="btSalvarOpc">Save</button><button class="sec" id="btLimparPrevias">Clear read cache</button></div>
+    </div>
+    <div class="cartao">
+      <h2>ext4 image mode</h2>
+      <p class="dica">Instead of one Telegram message per file, the drive can be a single <b>ext4 disk image</b> stored in your channel and loop-mounted (needs root). Real ext4: permissions, symlinks and in-place edits. The image is uploaded to Telegram when you unmount and periodically while mounted.</p>
+      <div class="linha">
+        <label>Image size<select id="optImgGB">
+          <option value="4">4 GB</option><option value="8">8 GB</option><option value="16">16 GB</option>
+          <option value="32">32 GB</option><option value="64">64 GB</option><option value="128">128 GB</option>
+        </select></label>
+        <label>Upload interval<select id="optImgSync">
+          <option value="0">Only on unmount</option><option value="5">Every 5 minutes</option><option value="10">Every 10 minutes</option>
+          <option value="30">Every 30 minutes</option><option value="60">Every hour</option>
+        </select></label>
+      </div>
+      <p class="dica" id="infoImg"></p>
     </div>
     <div class="cartao">
       <h2>File encryption (optional)</h2>
@@ -263,8 +281,9 @@
 
 <footer class="rodape">
   <span>Modified by <b>dimzfrantic</b> · Based on Xerife TeleDisco</span>
-  <span id="versaoApp">v0.11.1</span>
+  <span id="versaoApp">v0.12.0</span>
 </footer>
+<script src="client.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
