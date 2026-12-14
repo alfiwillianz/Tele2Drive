@@ -25,11 +25,27 @@ function fuseAvailable() {
   return !!(which('fusermount3') || which('fusermount'));
 }
 
+/** Casa do usuário real: quando o daemon roda como root (serviço de sistema),
+ *  TELEDISCO_USER (gravado na unidade pelo tele2d service install --system)
+ *  aponta para o usuário que instalou; ~ passa a expandir para a casa dele. */
+function homeReal() {
+  const u = process.env.TELEDISCO_USER;
+  if (u && typeof process.getuid === 'function' && process.getuid() === 0) {
+    try {
+      for (const l of fs.readFileSync('/etc/passwd', 'utf8').split('\n')) {
+        const [n, , , , , casa] = l.split(':');
+        if (n === u && casa) return casa;
+      }
+    } catch {}
+  }
+  return os.homedir();
+}
+
 /** Expande ~ e torna o ponto de montagem absoluto. */
 function expandPoint(p) {
   let s = String(p || '').trim();
   if (!s) s = '~/Tele2Drive';
-  if (s.startsWith('~')) s = path.join(os.homedir(), s.slice(1));
+  if (s.startsWith('~')) s = path.join(homeReal(), s.slice(1));
   return path.resolve(s);
 }
 
@@ -135,6 +151,10 @@ class Mounter {
       `--webdav-url=http://127.0.0.1:${port}/`,
       `--webdav-bearer-token=${token}`,
       '--webdav-vendor=other',
+      // Montando como root (serviço de sistema): permite a outros usuários
+      // (ex.: Jellyfin) ler a unidade. Sem root, o allow_other exige
+      // user_allow_other no /etc/fuse.conf, então só entra quando root.
+      ...(typeof process.getuid === 'function' && process.getuid() === 0 ? ['--allow-other'] : []),
       `--temp-dir=${tmpRclone}`,
       // Padrão: envio direto (cache desligado). "Com cache" guarda cópias no disco e permite editar arquivos.
       ...(comCache ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=168h', '--vfs-write-back=3s'] : ['--vfs-cache-mode=off']),

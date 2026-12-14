@@ -49,6 +49,20 @@ function systemd(args, system) {
 
 function unidade(system) {
   const node = process.execPath;
+  // Serviço de sistema (root): faz o daemon agir como o usuário que o instalou —
+  // HOME (dados e ~) e TELEDISCO_USER (expansão de ~ no mount.js).
+  let env = '';
+  if (system) {
+    const u = process.env.SUDO_USER || os.userInfo().username;
+    let h = null;
+    try {
+      for (const l of fs.readFileSync('/etc/passwd', 'utf8').split('\n')) {
+        const [n, , , , , casa] = l.split(':');
+        if (n === u && casa) { h = casa; break; }
+      }
+    } catch {}
+    if (h) env = `Environment=HOME=${h}\nEnvironment=TELEDISCO_USER=${u}\n`;
+  }
   return `[Unit]
 Description=Tele2Drive — Telegram as a drive${system ? ' (system)' : ''}
 After=network-online.target
@@ -56,7 +70,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${node} ${DAEMON} --no-open
+${env}ExecStart=${node} ${DAEMON} --no-open
 Restart=on-failure
 RestartSec=10
 
